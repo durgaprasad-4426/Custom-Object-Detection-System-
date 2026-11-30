@@ -1,0 +1,7 @@
+version: "1.0"
+commands:
+  train: "python src/train.py --config config.yaml"
+  evaluate: "python src/evaluate.py --config config.yaml"
+  deploy: |
+    docker build -t object-detector .
+    docker run -d -p 8000:8000 object-detector

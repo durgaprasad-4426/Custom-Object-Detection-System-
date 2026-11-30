@@ -1,0 +1,12 @@
+version: '3.8'
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: object-detector:latest
+    container_name: cell-detector
+    ports:
+      - "8000:8000"
+    restart: unless-stopped

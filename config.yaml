@@ -1,0 +1,15 @@
+training:
+  epochs: 3
+  batch_size: 8
+  learning_rate: 0.01
+  img_size: 640
+  optimizer: "adam"
+  device: "cpu"
+
+dataset:
+  name: "bccd"
+  raw_zip_url: "https://public.roboflow.com/ds/ZpYLqHeT0W?key=ZXfZLRnhsc"
+  raw_dir: "data/raw"
+  output_dir: "data"
+  num_classes: 3
+  classes: ["Platelets", "RBC", "WBC"]
