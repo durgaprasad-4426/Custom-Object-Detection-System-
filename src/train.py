@@ -18,6 +18,10 @@ def train_model(config_path):
     device = config['training']['device']
 
     dataset_yaml = os.path.abspath(os.path.join(config['dataset']['output_dir'], "dataset.yaml"))
+    if not os.path.exists(dataset_yaml):
+        raise FileNotFoundError(
+            f"Dataset YAML not found at {dataset_yaml}. Run 'python src/dataset.py --config {config_path}' first."
+        )
     
     print("=" * 60)
     print("Initializing YOLOv8 Nano model with pre-trained weights (Transfer Learning)")
@@ -54,8 +58,9 @@ def train_model(config_path):
     print("Training finished successfully.")
 
     # Locate and copy best.pt weights to project root
-    best_weights_src = os.path.join(project_dir, "train", "weights", "best.pt")
-    best_weights_dst = "best.pt"
+    trainer_best = getattr(getattr(model, "trainer", None), "best", None)
+    best_weights_src = str(trainer_best) if trainer_best else os.path.join(project_dir, "train", "weights", "best.pt")
+    best_weights_dst = os.getenv("MODEL_PATH", "best.pt")
     if os.path.exists(best_weights_src):
         shutil.copy(best_weights_src, best_weights_dst)
         print(f"Successfully copied best weights to {os.path.abspath(best_weights_dst)}")

@@ -17,17 +17,25 @@ def download_and_extract(url, zip_path, extract_dir):
     """Downloads the dataset zip file and extracts it."""
     if not os.path.exists(zip_path):
         print(f"Downloading dataset from {url} to {zip_path}...")
-        os.makedirs(os.path.dirname(zip_path), exist_ok=True)
+        zip_dir = os.path.dirname(os.path.abspath(zip_path))
+        os.makedirs(zip_dir, exist_ok=True)
         # Configure headers to mimic a browser request
         opener = urllib.request.build_opener()
         opener.addheaders = [('User-agent', 'Mozilla/5.0')]
         urllib.request.install_opener(opener)
-        urllib.request.urlretrieve(url, zip_path)
+        tmp_zip = f"{zip_path}.tmp"
+        try:
+            urllib.request.urlretrieve(url, tmp_zip)
+            os.replace(tmp_zip, zip_path)
+        except Exception:
+            if os.path.exists(tmp_zip):
+                os.remove(tmp_zip)
+            raise
         print("Download completed.")
     else:
         print(f"Zip file already exists at {zip_path}.")
 
-    if not os.path.exists(extract_dir):
+    if not os.path.exists(extract_dir) or not os.listdir(extract_dir):
         print(f"Extracting {zip_path} to {extract_dir}...")
         os.makedirs(extract_dir, exist_ok=True)
         with zipfile.ZipFile(zip_path, 'r') as zip_ref:
@@ -36,10 +44,20 @@ def download_and_extract(url, zip_path, extract_dir):
     else:
         print(f"Extracted directory already exists at {extract_dir}.")
 
-def parse_coco_json(json_path, img_dir):
+def parse_coco_json(json_path, img_dir, classes=None):
     """Parses a COCO JSON file and returns image metadata and bounding boxes."""
     with open(json_path, 'r') as f:
         data = json.load(f)
+
+    # Build category ID -> YOLO class index mapping from COCO categories when possible
+    category_map = {}
+    if classes and 'categories' in data:
+        class_to_idx = {name: idx for idx, name in enumerate(classes)}
+        for cat in data['categories']:
+            if cat.get('name') in class_to_idx:
+                category_map[cat['id']] = class_to_idx[cat['name']]
+    if not category_map:
+        category_map = CATEGORY_MAP
 
     # Map image ID to image metadata
     images = {}
@@ -57,7 +75,7 @@ def parse_coco_json(json_path, img_dir):
     for ann in data['annotations']:
         img_id = ann['image_id']
         cat_id = ann['category_id']
-        if cat_id not in CATEGORY_MAP:
+        if cat_id not in category_map:
             continue
         
         if img_id not in images:
@@ -65,44 +83,53 @@ def parse_coco_json(json_path, img_dir):
 
         # COCO bbox: [xmin, ymin, width, height]
         xmin, ymin, w, h = ann['bbox']
-        img_w = images[img_id]['width']
-        img_h = images[img_id]['height']
+        img_w = float(images[img_id]['width'])
+        img_h = float(images[img_id]['height'])
+        if img_w <= 0 or img_h <= 0:
+            continue
 
         xmax = xmin + w
         ymax = ymin + h
 
         # Clip coordinates to image boundary
-        xmin = max(0.0, min(xmin, img_w - 1.0))
-        ymin = max(0.0, min(ymin, img_h - 1.0))
-        xmax = max(0.0, min(xmax, img_w - 1.0))
-        ymax = max(0.0, min(ymax, img_h - 1.0))
+        xmin = max(0.0, min(float(xmin), img_w))
+        ymin = max(0.0, min(float(ymin), img_h))
+        xmax = max(0.0, min(float(xmax), img_w))
+        ymax = max(0.0, min(float(ymax), img_h))
 
         # Ignore invalid boxes
         if xmax <= xmin or ymax <= ymin:
             continue
 
         images[img_id]['boxes'].append([xmin, ymin, xmax, ymax])
-        images[img_id]['labels'].append(CATEGORY_MAP[cat_id])
+        images[img_id]['labels'].append(category_map[cat_id])
 
     return list(images.values())
 
 def convert_to_yolo(boxes, labels, img_w, img_h):
     """Converts absolute box coordinates [xmin, ymin, xmax, ymax] to normalized YOLO [class_id, x_center, y_center, width, height]."""
+    if img_w <= 0 or img_h <= 0:
+        return []
     yolo_data = []
     for box, label in zip(boxes, labels):
         xmin, ymin, xmax, ymax = box
         w = xmax - xmin
         h = ymax - ymin
+        if w <= 0 or h <= 0:
+            continue
         x_center = xmin + w / 2.0
         y_center = ymin + h / 2.0
 
-        # Normalize coordinates
-        x_center /= img_w
-        y_center /= img_h
-        w /= img_w
-        h /= img_h
+        # Normalize and clamp coordinates to [0.0, 1.0]
+        x_center = max(0.0, min(1.0, x_center / img_w))
+        y_center = max(0.0, min(1.0, y_center / img_h))
+        w = max(0.0, min(1.0, w / img_w))
+        h = max(0.0, min(1.0, h / img_h))
 
-        yolo_data.append([label, x_center, y_center, w, h])
+        if w <= 0 or h <= 0:
+            continue
+
+        yolo_data.append([int(label), x_center, y_center, w, h])
     return yolo_data
 
 def get_augmentations():
@@ -121,6 +148,7 @@ def process_dataset(config_path):
     raw_zip_url = config['dataset']['raw_zip_url']
     raw_dir = config['dataset']['raw_dir']
     output_dir = config['dataset']['output_dir']
+    classes = config['dataset']['classes']
     
     zip_path = os.path.join(output_dir, "raw.zip")
     download_and_extract(raw_zip_url, zip_path, raw_dir)
@@ -133,7 +161,7 @@ def process_dataset(config_path):
         json_file = os.path.join(split_dir, "_annotations.coco.json")
         if os.path.exists(json_file):
             print(f"Parsing COCO JSON: {json_file}")
-            split_samples = parse_coco_json(json_file, split_dir)
+            split_samples = parse_coco_json(json_file, split_dir, classes=classes)
             samples.extend(split_samples)
 
     print(f"Total samples parsed: {len(samples)}")
@@ -141,8 +169,8 @@ def process_dataset(config_path):
     if len(samples) == 0:
         raise ValueError("No images or annotations found in raw directory!")
 
-    # Sort samples by filename to ensure deterministic traversal order across platforms
-    samples.sort(key=lambda x: x["file_name"])
+    # Sort samples deterministically across platforms
+    samples.sort(key=lambda x: (x["img_path"], x["file_name"]))
     random.seed(42)
     random.shuffle(samples)
 
@@ -205,7 +233,7 @@ def process_dataset(config_path):
             with open(out_lbl_path, 'w') as lf:
                 for yb in yolo_boxes:
                     # yb: [class_id, x_center, y_center, w, h]
-                    lf.write(f"{yb[0]} {yb[1]:.6f} {yb[2]:.6f} {yb[3]:.6f} {yb[4]:.6f}\n")
+                    lf.write(f"{int(yb[0])} {yb[1]:.6f} {yb[2]:.6f} {yb[3]:.6f} {yb[4]:.6f}\n")
 
     # Create dataset.yaml for YOLOv8
     yolo_yaml = {
@@ -213,7 +241,8 @@ def process_dataset(config_path):
         "train": "train/images",
         "val": "val/images",
         "test": "test/images",
-        "names": {i: name for i, name in enumerate(config['dataset']['classes'])}
+        "nc": len(classes),
+        "names": {i: name for i, name in enumerate(classes)}
     }
     yolo_yaml_path = os.path.join(output_dir, "dataset.yaml")
     with open(yolo_yaml_path, 'w') as yf:

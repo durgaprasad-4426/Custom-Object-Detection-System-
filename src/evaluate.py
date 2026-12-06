@@ -12,9 +12,10 @@ def evaluate_model(config_path):
 
     classes = config['dataset']['classes']
     output_dir = config['dataset']['output_dir']
+    device = config.get('training', {}).get('device', 'cpu')
     
     # Load the best trained model
-    weights_path = "best.pt"
+    weights_path = os.getenv("MODEL_PATH", "best.pt")
     if not os.path.exists(weights_path):
         raise FileNotFoundError(f"Trained model weights not found at {weights_path}")
     
@@ -23,13 +24,17 @@ def evaluate_model(config_path):
 
     # 1. Calculate mAP on the Test set
     dataset_yaml = os.path.abspath(os.path.join(output_dir, "dataset.yaml"))
+    if not os.path.exists(dataset_yaml):
+        raise FileNotFoundError(
+            f"Dataset YAML not found at {dataset_yaml}. Run 'python src/dataset.py --config {config_path}' first."
+        )
     print(f"Evaluating model on test set using config: {dataset_yaml}")
     
     # Run validation on the test split
     metrics = model.val(
         data=dataset_yaml,
         split='test',
-        device='cpu',
+        device=device,
         project='runs/detect',
         name='val',
         exist_ok=True,
@@ -81,36 +86,37 @@ def evaluate_model(config_path):
             continue
 
         # Run inference
-        results = model.predict(img_path, conf=0.25, device='cpu')[0]
+        results = model.predict(img_path, conf=0.25, device=device)[0]
 
         # Draw predictions on image
-        for box in results.boxes:
-            # Box coordinates are x1, y1, x2, y2
-            x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
-            conf = float(box.conf[0])
-            cls_id = int(box.cls[0])
-            class_name = classes[cls_id] if cls_id < len(classes) else "Unknown"
+        if results.boxes is not None:
+            for box in results.boxes:
+                # Box coordinates are x1, y1, x2, y2
+                x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                conf = float(box.conf[0])
+                cls_id = int(box.cls[0])
+                class_name = classes[cls_id] if 0 <= cls_id < len(classes) else "Unknown"
 
-            # Color selection based on class
-            color = colors.get(cls_id, (0, 255, 255))  # yellow fallback
+                # Color selection based on class
+                color = colors.get(cls_id, (0, 255, 255))  # yellow fallback
 
-            # Draw bounding box
-            cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
+                # Draw bounding box
+                cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
 
-            # Draw label and confidence
-            label = f"{class_name} {conf:.2f}"
-            (label_w, label_h), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.4, 1)
-            
-            # Position label box
-            if y1 - label_h - 10 >= 0:
-                text_y = y1 - 5
-                bg_y1, bg_y2 = y1 - label_h - 8, y1
-            else:
-                text_y = y1 + label_h + 5
-                bg_y1, bg_y2 = y1, y1 + label_h + 8
+                # Draw label and confidence
+                label = f"{class_name} {conf:.2f}"
+                (label_w, label_h), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.4, 1)
+                
+                # Position label box
+                if y1 - label_h - 10 >= 0:
+                    text_y = y1 - 5
+                    bg_y1, bg_y2 = y1 - label_h - 8, y1
+                else:
+                    text_y = y1 + label_h + 5
+                    bg_y1, bg_y2 = y1, y1 + label_h + 8
 
-            cv2.rectangle(img, (x1, bg_y1), (x1 + label_w + 6, bg_y2), color, -1)
-            cv2.putText(img, label, (x1 + 3, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
+                cv2.rectangle(img, (x1, bg_y1), (x1 + label_w + 6, bg_y2), color, -1)
+                cv2.putText(img, label, (x1 + 3, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
 
         # Save annotated image
         out_path = os.path.join(output_pred_dir, f"pred_{img_name}")
